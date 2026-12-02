@@ -12,6 +12,7 @@ final class AppCoordinator: ObservableObject {
     @Published var needsClaudeDesktopRestart: Bool = false
     @Published var importableClaudeServerCount: Int = 0
     @Published var syncableClaudeServerChangeCount: Int = 0
+    @Published var shouldShowAddServerSheet = false
 
     let registryStore: RegistryStore
 
@@ -242,6 +243,43 @@ final class AppCoordinator: ObservableObject {
         updatedServer.updatedAt = Date()
         registry.servers[index] = updatedServer
         saveRegistry()
+    }
+
+    func requestAddServerSheet() {
+        shouldShowAddServerSheet = true
+    }
+
+    func consumeAddServerSheetRequest() {
+        shouldShowAddServerSheet = false
+    }
+
+    @discardableResult
+    func addServers(_ servers: [ParsedMCPServer]) -> Bool {
+        var names = Set(registry.servers.map(\.name))
+        for server in servers {
+            guard names.insert(server.name).inserted else {
+                statusMessage = "An MCP Server named \(server.name) already exists"
+                return false
+            }
+        }
+
+        var updatedRegistry = registry
+        updatedRegistry.servers.append(contentsOf: servers.map {
+            ManagedServer(name: $0.name, config: $0.config)
+        })
+
+        do {
+            try registryStore.saveRegistry(updatedRegistry)
+            registry = updatedRegistry
+            refreshClaudeConfigChangeCounts()
+            statusMessage = servers.count == 1
+                ? "Added MCP Server"
+                : "Added \(servers.count) MCP Servers"
+            return true
+        } catch {
+            statusMessage = "Failed to add MCP Server: \(error.localizedDescription)"
+            return false
+        }
     }
 
     func duplicateServer(_ serverID: UUID) -> ManagedServer? {

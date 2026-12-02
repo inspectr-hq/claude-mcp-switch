@@ -59,6 +59,10 @@ struct MenuBarContentView: View {
             menuAction("Manage MCP servers") {
                 WindowManager.shared.showManager(coordinator: coordinator)
             }
+            menuAction("Add MCP") {
+                coordinator.requestAddServerSheet()
+                WindowManager.shared.showManager(coordinator: coordinator)
+            }
             Divider()
             menuAction("Settings…") {
                 WindowManager.shared.showSettings(coordinator: coordinator)
