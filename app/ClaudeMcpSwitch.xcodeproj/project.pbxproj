@@ -26,6 +26,7 @@
 		B00100010000000000000017 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00100010000000000000017 /* Assets.xcassets */; };
 		B00100010000000000000018 /* ClaudeLogo.png in Resources */ = {isa = PBXBuildFile; fileRef = F00100010000000000000018 /* ClaudeLogo.png */; };
 		B00100010000000000000019 /* AppInstallationInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010000000000000019 /* AppInstallationInfo.swift */; };
+		B0010001000000000000001A /* MCPServerImportParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0010001000000000000001A /* MCPServerImportParser.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -60,6 +61,7 @@
 		F00100010000000000000017 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F00100010000000000000018 /* ClaudeLogo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = ClaudeLogo.png; sourceTree = "<group>"; };
 		F00100010000000000000019 /* AppInstallationInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppInstallationInfo.swift; sourceTree = "<group>"; };
+		F0010001000000000000001A /* MCPServerImportParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServerImportParser.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -136,6 +138,7 @@
 				F00100010000000000000009 /* ClaudeConfigStore.swift */,
 				F0010001000000000000000A /* ClaudeDesktopService.swift */,
 				F0010001000000000000000C /* WindowManager.swift */,
+				F0010001000000000000001A /* MCPServerImportParser.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -297,6 +300,7 @@
 				B00100010000000000000012 /* ServerListView.swift in Sources */,
 				B00100010000000000000013 /* SettingsView.swift in Sources */,
 				B00100010000000000000019 /* AppInstallationInfo.swift in Sources */,
+				B0010001000000000000001A /* MCPServerImportParser.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
