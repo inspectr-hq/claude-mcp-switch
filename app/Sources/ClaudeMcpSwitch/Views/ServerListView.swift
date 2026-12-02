@@ -6,6 +6,7 @@ struct ServerListView: View {
     @State private var editingServer: ManagedServer?
     @State private var deletingServer: ManagedServer?
     @State private var isAddingServer = false
+    @State private var searchText = ""
 
     var body: some View {
         content
@@ -28,7 +29,7 @@ struct ServerListView: View {
                 }
             }
             .sheet(isPresented: $isAddingServer) {
-                AddMCPServerSheet { servers in
+                ServerEditorSheet { servers in
                     coordinator.addServers(servers)
                         ? nil
                         : (coordinator.statusMessage ?? "Could not add these MCP Servers.")
@@ -46,6 +47,7 @@ struct ServerListView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
+            searchField
             serverList
 
             if let statusMessage = coordinator.statusMessage {
@@ -55,6 +57,37 @@ struct ServerListView: View {
             }
         }
         .padding()
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search by server name or command", text: $searchText)
+                .textFieldStyle(.plain)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var filteredServers: [ManagedServer] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return coordinator.registry.servers }
+        return coordinator.registry.servers.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.config.command.localizedCaseInsensitiveContains(query)
+        }
     }
 
     private var header: some View {
@@ -68,6 +101,10 @@ struct ServerListView: View {
 
             Spacer()
 
+            Button("Add MCP") {
+                isAddingServer = true
+            }
+            .buttonStyle(.bordered)
             Button {
                 coordinator.importFromClaudeConfig()
             } label: {
@@ -81,10 +118,6 @@ struct ServerListView: View {
                     .accessibilityHidden(true)
                     .allowsHitTesting(false)
             }
-            Button("Add MCP") {
-                isAddingServer = true
-            }
-            .buttonStyle(.bordered)
             Button {
                 coordinator.requestSyncToClaudeConfig()
                 WindowManager.shared.showSyncApproval(coordinator: coordinator)
@@ -108,7 +141,7 @@ struct ServerListView: View {
             Divider()
 
             List {
-                ForEach(coordinator.registry.servers) { server in
+                ForEach(filteredServers) { server in
                     ServerManagerRow(
                         server: server,
                         onToggle: { coordinator.setEnabled($0, for: server.id) },
@@ -127,13 +160,25 @@ struct ServerListView: View {
                         trailing: ServerManagerColumns.horizontalInset
                     ))
                 }
-                .onMove(perform: coordinator.moveServers)
+                .onMove { source, destination in
+                    guard searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        return
+                    }
+                    coordinator.moveServers(fromOffsets: source, toOffset: destination)
+                }
+                .moveDisabled(!searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .listStyle(.plain)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             .overlay {
                 if coordinator.registry.servers.isEmpty {
                     emptyState
+                } else if filteredServers.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Matching MCP Servers", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("Try a different server name or command.")
+                    }
                 }
             }
         }
@@ -272,256 +317,29 @@ private struct ServerManagerRow: View {
     }
 }
 
-private struct AddMCPServerSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var mode: AddMCPEntryMode = .manual
-    @State private var name = ""
-    @State private var command = ""
-    @State private var arguments = ""
-    @State private var environmentJSON = ""
-    @State private var pastedConfiguration = ""
-    @State private var parsedServers: [ParsedMCPServer] = []
-    @State private var validationMessage: String?
-
-    let onSave: ([ParsedMCPServer]) -> String?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Add MCP Server")
-                            .font(.title2)
-                        Text("Add a server manually or paste an MCP configuration.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Picker("Add method", selection: $mode) {
-                        ForEach(AddMCPEntryMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    if mode == .manual {
-                        manualEntry
-                    } else {
-                        pastedEntry
-                    }
-
-                    if let validationMessage {
-                        Text(validationMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-                .padding(20)
-            }
-
-            Divider()
-
-            HStack {
-                Spacer()
-                Button("Cancel") {
-                    dismiss()
-                }
-                Button(addButtonTitle) {
-                    save()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(mode == .paste && parsedServers.isEmpty)
-            }
-            .padding(16)
-            .background(.bar)
-        }
-        .frame(width: 620, height: 680)
-        .onChange(of: pastedConfiguration) { _, _ in
-            parsedServers = []
-            validationMessage = nil
-        }
-    }
-
-    private var manualEntry: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            TextField("Server name", text: $name)
-                .textFieldStyle(.roundedBorder)
-            TextField("Executable command, for example npx", text: $command)
-                .textFieldStyle(.roundedBorder)
-                .font(.body.monospaced())
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Arguments")
-                    .font(.headline)
-                Text("Enter one argument per line.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextEditor(text: $arguments)
-                    .font(.body.monospaced())
-                    .frame(height: 90)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Environment variables")
-                    .font(.headline)
-                Text("Optional JSON object, for example {\"API_KEY\":\"value\"}.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextEditor(text: $environmentJSON)
-                    .font(.body.monospaced())
-                    .frame(height: 90)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
-            }
-        }
-    }
-
-    private var pastedEntry: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            TextField("Optional name for a single unnamed server", text: $name)
-                .textFieldStyle(.roundedBorder)
-
-            TextEditor(text: $pastedConfiguration)
-                .font(.body.monospaced())
-                .frame(minHeight: 180)
-                .overlay(alignment: .topLeading) {
-                    if pastedConfiguration.isEmpty {
-                        Text("Paste an mcpServers block or server entry here")
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 8)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
-
-            HStack {
-                Button("Parse Configuration") {
-                    parseConfiguration()
-                }
-                .buttonStyle(.bordered)
-                Spacer()
-                if !parsedServers.isEmpty {
-                    Text("\(parsedServers.count) server\(parsedServers.count == 1 ? "" : "s") ready")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if !parsedServers.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Review servers")
-                        .font(.headline)
-                    ForEach(parsedServers) { server in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(server.name)
-                                .font(.subheadline.weight(.semibold))
-                            Text(([server.config.command] + server.config.args).joined(separator: " "))
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                            if !server.config.env.isEmpty {
-                                Text("\(server.config.env.count) environment variable\(server.config.env.count == 1 ? "" : "s")")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                }
-            }
-        }
-    }
-
-    private var addButtonTitle: String {
-        if mode == .paste, parsedServers.count > 1 {
-            return "Add \(parsedServers.count) Servers"
-        }
-        return "Add MCP"
-    }
-
-    private func parseConfiguration() {
-        do {
-            parsedServers = try MCPServerImportParser.parse(
-                pastedConfiguration,
-                fallbackName: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : name
-            )
-            validationMessage = nil
-        } catch {
-            parsedServers = []
-            validationMessage = error.localizedDescription
-        }
-    }
-
-    private func save() {
-        let servers: [ParsedMCPServer]
-        if mode == .paste {
-            guard !parsedServers.isEmpty else { return }
-            servers = parsedServers
-        } else {
-            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedCommand = command.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedName.isEmpty else {
-                validationMessage = "Server name is required."
-                return
-            }
-            guard !trimmedCommand.isEmpty else {
-                validationMessage = "Command is required."
-                return
-            }
-
-            let env: [String: String]
-            do {
-                let data = environmentJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? Data("{}".utf8)
-                    : Data(environmentJSON.utf8)
-                env = try JSONDecoder().decode([String: String].self, from: data)
-            } catch {
-                validationMessage = "Environment variables must be a JSON object with string values."
-                return
-            }
-
-            let args = arguments
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            servers = [ParsedMCPServer(
-                name: trimmedName,
-                config: MCPServerConfig(command: trimmedCommand, args: args, env: env)
-            )]
-        }
-
-        if let message = onSave(servers) {
-            validationMessage = message
-        } else {
-            dismiss()
-        }
-    }
-}
-
-private enum AddMCPEntryMode: String, CaseIterable, Identifiable {
-    case manual
-    case paste
-
-    var id: String { rawValue }
-    var title: String { self == .manual ? "Manual" : "Paste Config" }
+private enum ServerEditorMode {
+    case add
+    case edit
 }
 
 private struct ServerEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
+    private let mode: ServerEditorMode
     @State private var draft: ManagedServer
     @State private var commandArguments: [EditableArgument]
     @State private var environmentEntries: [EditableEnvironmentEntry]
     @State private var validationMessage: String?
     @State private var snippetCopyMessage: String?
+    @State private var pastedConfiguration = ""
+    @State private var parsedServers: [ParsedMCPServer] = []
+    @State private var selectedParsedServerName: String?
 
-    let onSave: (ManagedServer) -> Void
+    let onSave: ((ManagedServer) -> Void)?
+    let onAdd: (([ParsedMCPServer]) -> String?)?
 
     init(server: ManagedServer, onSave: @escaping (ManagedServer) -> Void) {
+        self.mode = .edit
         _draft = State(initialValue: server)
         _commandArguments = State(
             initialValue: server.config.args.map { EditableArgument(value: $0) }
@@ -532,209 +350,45 @@ private struct ServerEditorSheet: View {
                 .map { EditableEnvironmentEntry(key: $0.key, value: $0.value) }
         )
         self.onSave = onSave
+        self.onAdd = nil
+    }
+
+    init(onAdd: @escaping ([ParsedMCPServer]) -> String?) {
+        let emptyServer = ManagedServer(name: "", config: MCPServerConfig(command: ""))
+        self.mode = .add
+        _draft = State(initialValue: emptyServer)
+        _commandArguments = State(initialValue: [])
+        _environmentEntries = State(initialValue: [])
+        self.onSave = nil
+        self.onAdd = onAdd
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Edit MCP Server")
-                            .font(.title2)
-                        Text("Update one saved MCP Server in Claude MCP Switch.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        editorHeading
+                        generalSection
+                            .id("serverEditorForm")
+                        argumentsSection
+                        environmentSection
 
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("General")
-                                    .font(.headline)
-                                Text("Basic server identity and activation state.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            labeledRow("Name") {
-                                TextField("Server name", text: $draft.name)
-                                    .textFieldStyle(.roundedBorder)
-                            }
-
-                            labeledRow("Command") {
-                                TextField("Executable command", text: $draft.config.command)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.body.monospaced())
-                            }
-
-                            labeledRow("Enabled") {
-                                Toggle("", isOn: $draft.enabled)
-                                    .labelsHidden()
-                                    .toggleStyle(.switch)
-                                    .controlSize(.small)
-                            }
+                        if mode == .edit {
+                            notesSection
+                            claudeDesktopJSONSection
+                        } else {
+                            pasteConfigurationGroup
                         }
-                        .padding(.top, 8)
-                    } label: {
-                        EmptyView()
                     }
-
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Arguments")
-                                        .font(.headline)
-                                    Text("Edit each command parameter separately.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                Spacer()
-
-                                Button("Add Argument") {
-                                    commandArguments.append(EditableArgument())
-                                }
-                            }
-
-                            if commandArguments.isEmpty {
-                                emptySectionRow("No arguments configured")
-                            } else {
-                                ForEach(Array($commandArguments.enumerated()), id: \.element.id) { index, $argument in
-                                    HStack(spacing: 10) {
-                                        Text("\(index + 1).")
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 28, alignment: .trailing)
-
-                                        TextField("Argument", text: $argument.value)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.body.monospaced())
-
-                                        Button {
-                                            removeArgument(argument.id)
-                                        } label: {
-                                            Image(systemName: "minus.circle")
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.top, 8)
-                    } label: {
-                        EmptyView()
-                    }
-
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Environment Variables")
-                                        .font(.headline)
-                                    Text("Set key/value pairs individually.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                Spacer()
-
-                                Button("Add Variable") {
-                                    environmentEntries.append(EditableEnvironmentEntry())
-                                }
-                            }
-
-                            if environmentEntries.isEmpty {
-                                emptySectionRow("No environment variables configured")
-                            } else {
-                                HStack(spacing: 10) {
-                                    Text("Key")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text("Value")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Color.clear.frame(width: 18)
-                                }
-
-                                ForEach($environmentEntries) { $entry in
-                                    HStack(spacing: 10) {
-                                        TextField("KEY", text: $entry.key)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.body.monospaced())
-
-                                        TextField("VALUE", text: $entry.value)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.body.monospaced())
-
-                                        Button {
-                                            removeEnvironmentEntry(entry.id)
-                                        } label: {
-                                            Image(systemName: "minus.circle")
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.top, 8)
-                    } label: {
-                        EmptyView()
-                    }
-
-                    GroupBox("Notes") {
-                        TextEditor(text: $draft.notes)
-                            .frame(minHeight: 100)
-                            .padding(.top, 8)
-                    }
-
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Claude Desktop JSON")
-                                        .font(.headline)
-                                    Text("Copy a ready-to-paste server snippet for claude_desktop_config.json.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                Spacer()
-
-                                Button("Copy JSON") {
-                                    copyJSONSnippet()
-                                }
-                                .buttonStyle(.bordered)
-                            }
-
-                            ZStack(alignment: .topLeading) {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(Color.secondary.opacity(0.08))
-
-                                ScrollView {
-                                    Text(claudeDesktopJSONSnippet)
-                                        .font(.caption.monospaced())
-                                        .textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(12)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            .frame(minHeight: 120)
-
-                            if let snippetCopyMessage {
-                                Text(snippetCopyMessage)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.top, 8)
-                    } label: {
-                        EmptyView()
+                    .padding(20)
+                }
+                .onChange(of: selectedParsedServerName) { _, serverName in
+                    guard serverName != nil else { return }
+                    withAnimation {
+                        proxy.scrollTo("serverEditorForm", anchor: .top)
                     }
                 }
-                .padding(20)
             }
 
             Divider()
@@ -752,7 +406,7 @@ private struct ServerEditorSheet: View {
                     dismiss()
                 }
 
-                Button("Save") {
+                Button(saveButtonTitle) {
                     save()
                 }
                 .buttonStyle(.borderedProminent)
@@ -761,6 +415,343 @@ private struct ServerEditorSheet: View {
             .background(.bar)
         }
         .frame(width: 640, height: 840)
+        .onChange(of: pastedConfiguration) { _, _ in
+            parsedServers = []
+            selectedParsedServerName = nil
+            validationMessage = nil
+        }
+    }
+
+    private var editorHeading: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(mode == .add ? "Add MCP Server" : "Edit MCP Server")
+                .font(.title2)
+            Text(mode == .add
+                 ? "Add a server with the fields below, or paste a configuration at the bottom."
+                 : "Update one saved MCP Server in Claude MCP Switch.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var generalSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("General")
+                        .font(.headline)
+                    Text("Basic server identity and activation state.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                labeledRow("Name") {
+                    TextField("Server name", text: $draft.name)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                labeledRow("Command") {
+                    TextField("Executable command", text: $draft.config.command)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body.monospaced())
+                }
+
+                if mode == .edit {
+                    labeledRow("Enabled") {
+                        Toggle("", isOn: $draft.enabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            EmptyView()
+        }
+    }
+
+    private var argumentsSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Arguments")
+                            .font(.headline)
+                        Text("Edit each command parameter separately.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button("Add Argument") {
+                        commandArguments.append(EditableArgument())
+                    }
+                }
+
+                if commandArguments.isEmpty {
+                    emptySectionRow("No arguments configured")
+                } else {
+                    ForEach(Array($commandArguments.enumerated()), id: \.element.id) { index, $argument in
+                        HStack(spacing: 10) {
+                            Text("\(index + 1).")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, alignment: .trailing)
+
+                            TextField("Argument", text: $argument.value)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.body.monospaced())
+
+                            Button {
+                                removeArgument(argument.id)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            EmptyView()
+        }
+    }
+
+    private var environmentSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Environment Variables")
+                            .font(.headline)
+                        Text("Set key/value pairs individually.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button("Add Variable") {
+                        environmentEntries.append(EditableEnvironmentEntry())
+                    }
+                }
+
+                if environmentEntries.isEmpty {
+                    emptySectionRow("No environment variables configured")
+                } else {
+                    HStack(spacing: 10) {
+                        Text("Key")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Value")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Color.clear.frame(width: 18)
+                    }
+
+                    ForEach($environmentEntries) { $entry in
+                        HStack(spacing: 10) {
+                            TextField("KEY", text: $entry.key)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.body.monospaced())
+
+                            TextField("VALUE", text: $entry.value)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.body.monospaced())
+
+                            Button {
+                                removeEnvironmentEntry(entry.id)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            EmptyView()
+        }
+    }
+
+    private var notesSection: some View {
+        GroupBox("Notes") {
+            TextEditor(text: $draft.notes)
+                .frame(minHeight: 100)
+                .padding(.top, 8)
+        }
+    }
+
+    private var claudeDesktopJSONSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Claude Desktop JSON")
+                            .font(.headline)
+                        Text("Copy a ready-to-paste server snippet for claude_desktop_config.json.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button("Copy JSON") {
+                        copyJSONSnippet()
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.secondary.opacity(0.08))
+
+                    ScrollView {
+                        Text(claudeDesktopJSONSnippet)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .frame(minHeight: 120)
+
+                if let snippetCopyMessage {
+                    Text(snippetCopyMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            EmptyView()
+        }
+    }
+
+    private var pasteConfigurationGroup: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Paste MCP Configuration")
+                        .font(.headline)
+                    Text("Paste a full mcpServers block or one server entry. The Name field above is used if a single entry has no name.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                TextEditor(text: $pastedConfiguration)
+                    .font(.caption.monospaced())
+                    .frame(minHeight: 120)
+                    .overlay(alignment: .topLeading) {
+                        if pastedConfiguration.isEmpty {
+                            Text("Paste MCP JSON here")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 8)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+
+                HStack {
+                    Button("Parse Configuration") {
+                        parsePastedConfiguration()
+                    }
+                    .buttonStyle(.bordered)
+                    Spacer()
+                    if !parsedServers.isEmpty {
+                        Text("\(parsedServers.count) server\(parsedServers.count == 1 ? "" : "s") ready")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if parsedServers.count > 1 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Select a server to load it into the form above for review.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(parsedServers) { server in
+                            Button {
+                                loadParsedServer(server)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(server.name)
+                                            .font(.subheadline.weight(.semibold))
+                                        Text(([server.config.command] + server.config.args).joined(separator: " "))
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        if !server.config.env.isEmpty {
+                                            Text("\(server.config.env.count) environment variable\(server.config.env.count == 1 ? "" : "s")")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Text(selectedParsedServerName == server.name ? "Editing" : "Load")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            EmptyView()
+        }
+    }
+
+    private var saveButtonTitle: String {
+        guard mode == .add else { return "Save" }
+        if parsedServers.count > 1 {
+            return "Add \(parsedServers.count) Servers"
+        }
+        return "Add MCP"
+    }
+
+    private func parsePastedConfiguration() {
+        do {
+            let servers = try MCPServerImportParser.parse(
+                pastedConfiguration,
+                fallbackName: draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.name
+            )
+            parsedServers = servers
+            if let firstServer = servers.first {
+                loadParsedServer(firstServer)
+            }
+            validationMessage = nil
+        } catch {
+            parsedServers = []
+            selectedParsedServerName = nil
+            validationMessage = error.localizedDescription
+        }
+    }
+
+    private func loadParsedServer(_ server: ParsedMCPServer) {
+        selectedParsedServerName = server.name
+        draft.name = server.name
+        draft.config.command = server.config.command
+        commandArguments = server.config.args.map { EditableArgument(value: $0) }
+        environmentEntries = server.config.env
+            .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+            .map { EditableEnvironmentEntry(key: $0.key, value: $0.value) }
+        validationMessage = nil
     }
 
     @ViewBuilder
@@ -785,28 +776,55 @@ private struct ServerEditorSheet: View {
     }
 
     private func save() {
-        let trimmedName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedCommand = draft.config.command.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard !trimmedName.isEmpty else {
-            validationMessage = "Server name is required."
-            return
-        }
-
-        guard !trimmedCommand.isEmpty else {
-            validationMessage = "Command is required."
-            return
-        }
-
         do {
-            draft.name = trimmedName
-            draft.config.command = trimmedCommand
-            draft.config.args = parseArgs(commandArguments)
-            draft.config.env = try parseEnvironment(environmentEntries)
-            onSave(draft)
-            dismiss()
+            let reviewedServer = try currentServerFromForm()
+            if mode == .add {
+                let serversToSave: [ParsedMCPServer]
+                if parsedServers.count > 1, let selectedParsedServerName {
+                    serversToSave = parsedServers.map { server in
+                        server.name == selectedParsedServerName ? reviewedServer : server
+                    }
+                } else {
+                    serversToSave = [reviewedServer]
+                }
+                saveNewServers(serversToSave)
+            } else {
+                draft.name = reviewedServer.name
+                draft.config = reviewedServer.config
+                onSave?(draft)
+                dismiss()
+            }
         } catch {
             validationMessage = error.localizedDescription
+        }
+    }
+
+    private func currentServerFromForm() throws -> ParsedMCPServer {
+        let trimmedName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCommand = draft.config.command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw ServerEditorError.missingServerName
+        }
+        guard !trimmedCommand.isEmpty else {
+            throw ServerEditorError.missingCommand
+        }
+
+        return ParsedMCPServer(
+            name: trimmedName,
+            config: MCPServerConfig(
+                command: trimmedCommand,
+                args: parseArgs(commandArguments),
+                env: try parseEnvironment(environmentEntries)
+            )
+        )
+    }
+
+    private func saveNewServers(_ servers: [ParsedMCPServer]) {
+        guard let onAdd else { return }
+        if let message = onAdd(servers) {
+            validationMessage = message
+        } else {
+            dismiss()
         }
     }
 
@@ -901,10 +919,16 @@ private struct EditableEnvironmentEntry: Identifiable {
 }
 
 private enum ServerEditorError: LocalizedError {
+    case missingServerName
+    case missingCommand
     case invalidEnvironmentKey
 
     var errorDescription: String? {
         switch self {
+        case .missingServerName:
+            return "Server name is required."
+        case .missingCommand:
+            return "Command is required."
         case .invalidEnvironmentKey:
             return "Environment variable keys cannot be empty."
         }
