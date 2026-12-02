@@ -5,15 +5,33 @@ struct ServerListView: View {
     @EnvironmentObject var coordinator: AppCoordinator
     @State private var editingServer: ManagedServer?
     @State private var deletingServer: ManagedServer?
+    @State private var isAddingServer = false
 
     var body: some View {
         content
             .onAppear {
                 coordinator.refreshClaudeConfigChangeCounts()
+                if coordinator.shouldShowAddServerSheet {
+                    isAddingServer = true
+                    coordinator.consumeAddServerSheetRequest()
+                }
+            }
+            .onChange(of: coordinator.shouldShowAddServerSheet) { _, shouldShow in
+                if shouldShow {
+                    isAddingServer = true
+                    coordinator.consumeAddServerSheetRequest()
+                }
             }
             .sheet(item: $editingServer) { server in
                 ServerEditorSheet(server: server) { updatedServer in
                     coordinator.updateServer(updatedServer)
+                }
+            }
+            .sheet(isPresented: $isAddingServer) {
+                AddMCPServerSheet { servers in
+                    coordinator.addServers(servers)
+                        ? nil
+                        : (coordinator.statusMessage ?? "Could not add these MCP Servers.")
                 }
             }
             .alert(
@@ -63,6 +81,10 @@ struct ServerListView: View {
                     .accessibilityHidden(true)
                     .allowsHitTesting(false)
             }
+            Button("Add MCP") {
+                isAddingServer = true
+            }
+            .buttonStyle(.bordered)
             Button {
                 coordinator.requestSyncToClaudeConfig()
                 WindowManager.shared.showSyncApproval(coordinator: coordinator)
@@ -147,7 +169,7 @@ struct ServerListView: View {
                     .rotationEffect(.degrees(180))
             }
         } description: {
-            Text("Import from Claude Desktop or add MCP Servers in a later implementation pass.")
+            Text("Import from Claude Desktop or add an MCP Server.")
         }
     }
 
@@ -248,6 +270,244 @@ private struct ServerManagerRow: View {
         }
         .padding(.vertical, 4)
     }
+}
+
+private struct AddMCPServerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var mode: AddMCPEntryMode = .manual
+    @State private var name = ""
+    @State private var command = ""
+    @State private var arguments = ""
+    @State private var environmentJSON = ""
+    @State private var pastedConfiguration = ""
+    @State private var parsedServers: [ParsedMCPServer] = []
+    @State private var validationMessage: String?
+
+    let onSave: ([ParsedMCPServer]) -> String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Add MCP Server")
+                            .font(.title2)
+                        Text("Add a server manually or paste an MCP configuration.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Picker("Add method", selection: $mode) {
+                        ForEach(AddMCPEntryMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if mode == .manual {
+                        manualEntry
+                    } else {
+                        pastedEntry
+                    }
+
+                    if let validationMessage {
+                        Text(validationMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+                .padding(20)
+            }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    dismiss()
+                }
+                Button(addButtonTitle) {
+                    save()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(mode == .paste && parsedServers.isEmpty)
+            }
+            .padding(16)
+            .background(.bar)
+        }
+        .frame(width: 620, height: 680)
+        .onChange(of: pastedConfiguration) { _, _ in
+            parsedServers = []
+            validationMessage = nil
+        }
+    }
+
+    private var manualEntry: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            TextField("Server name", text: $name)
+                .textFieldStyle(.roundedBorder)
+            TextField("Executable command, for example npx", text: $command)
+                .textFieldStyle(.roundedBorder)
+                .font(.body.monospaced())
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Arguments")
+                    .font(.headline)
+                Text("Enter one argument per line.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $arguments)
+                    .font(.body.monospaced())
+                    .frame(height: 90)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Environment variables")
+                    .font(.headline)
+                Text("Optional JSON object, for example {\"API_KEY\":\"value\"}.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $environmentJSON)
+                    .font(.body.monospaced())
+                    .frame(height: 90)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+            }
+        }
+    }
+
+    private var pastedEntry: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TextField("Optional name for a single unnamed server", text: $name)
+                .textFieldStyle(.roundedBorder)
+
+            TextEditor(text: $pastedConfiguration)
+                .font(.body.monospaced())
+                .frame(minHeight: 180)
+                .overlay(alignment: .topLeading) {
+                    if pastedConfiguration.isEmpty {
+                        Text("Paste an mcpServers block or server entry here")
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 8)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+
+            HStack {
+                Button("Parse Configuration") {
+                    parseConfiguration()
+                }
+                .buttonStyle(.bordered)
+                Spacer()
+                if !parsedServers.isEmpty {
+                    Text("\(parsedServers.count) server\(parsedServers.count == 1 ? "" : "s") ready")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !parsedServers.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Review servers")
+                        .font(.headline)
+                    ForEach(parsedServers) { server in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(server.name)
+                                .font(.subheadline.weight(.semibold))
+                            Text(([server.config.command] + server.config.args).joined(separator: " "))
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                            if !server.config.env.isEmpty {
+                                Text("\(server.config.env.count) environment variable\(server.config.env.count == 1 ? "" : "s")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+        }
+    }
+
+    private var addButtonTitle: String {
+        if mode == .paste, parsedServers.count > 1 {
+            return "Add \(parsedServers.count) Servers"
+        }
+        return "Add MCP"
+    }
+
+    private func parseConfiguration() {
+        do {
+            parsedServers = try MCPServerImportParser.parse(
+                pastedConfiguration,
+                fallbackName: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : name
+            )
+            validationMessage = nil
+        } catch {
+            parsedServers = []
+            validationMessage = error.localizedDescription
+        }
+    }
+
+    private func save() {
+        let servers: [ParsedMCPServer]
+        if mode == .paste {
+            guard !parsedServers.isEmpty else { return }
+            servers = parsedServers
+        } else {
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedCommand = command.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else {
+                validationMessage = "Server name is required."
+                return
+            }
+            guard !trimmedCommand.isEmpty else {
+                validationMessage = "Command is required."
+                return
+            }
+
+            let env: [String: String]
+            do {
+                let data = environmentJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? Data("{}".utf8)
+                    : Data(environmentJSON.utf8)
+                env = try JSONDecoder().decode([String: String].self, from: data)
+            } catch {
+                validationMessage = "Environment variables must be a JSON object with string values."
+                return
+            }
+
+            let args = arguments
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            servers = [ParsedMCPServer(
+                name: trimmedName,
+                config: MCPServerConfig(command: trimmedCommand, args: args, env: env)
+            )]
+        }
+
+        if let message = onSave(servers) {
+            validationMessage = message
+        } else {
+            dismiss()
+        }
+    }
+}
+
+private enum AddMCPEntryMode: String, CaseIterable, Identifiable {
+    case manual
+    case paste
+
+    var id: String { rawValue }
+    var title: String { self == .manual ? "Manual" : "Paste Config" }
 }
 
 private struct ServerEditorSheet: View {
