@@ -82,12 +82,7 @@ struct ServerListView: View {
     }
 
     private var filteredServers: [ManagedServer] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return coordinator.registry.servers }
-        return coordinator.registry.servers.filter {
-            $0.name.localizedCaseInsensitiveContains(query)
-                || $0.config.command.localizedCaseInsensitiveContains(query)
-        }
+        ManagedServerSearch.filter(coordinator.registry.servers, matching: searchText)
     }
 
     private var header: some View {
